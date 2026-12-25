@@ -123,3 +123,24 @@ test('a helper that fails is reported too', async () => {
   const T = make(); const run = T.runTurn; T.runTurn = (o, on) => run(o.agent === 'codex' ? { ...o, prompt: '[die]' } : o, on);
   const t = await T.create({ text: '[passcodex Check it]', lead: 'claude', turbo: true, project: project() }); await until(() => t.steps[0].log.some(e => e.k === 'back')); await settled(t); assert.equal(states(t), 'done,failed'); assert.ok(t.steps[0].log.some(e => e.t === 'Codex could not finish')); T.close();
 });
+
+const lists = require('../src/models.js'), S = require('../src/split.js'); let cat; const cats = async () => cat ||= Object.fromEntries(await Promise.all(['claude', 'codex', 'antigravity'].map(async a => [a, await lists.list(a, fake)])));
+test('each AI tells which models it has', async () => {
+  const c = await cats(); assert.deepEqual(c.claude.models.map(m => m.id), ['opus', 'haiku']); assert.deepEqual(c.claude.models[1].efforts, []); assert.deepEqual(c.codex.efforts, ['low', 'high']); assert.deepEqual(c.antigravity.models, [{ id: 'gemini-helium', name: 'Gemini Helium', efforts: ['low', 'high'] }, { id: 'gemini-plain', name: 'Gemini Plain', efforts: [] }]);
+  assert.equal(await lists.list('claude', '/usr/bin/true'), null); assert.equal(await lists.list('codex', '/nope'), null);
+});
+test('models and effort can be typed', async () => {
+  const c = await cats(), s = t => S.split(t, 'claude', c).map(p => [p.agent, p.task, p.model, p.effort].map(x => x || '').join('|'));
+  assert.deepEqual(s('make a menu with Claude Opus high and review it in Codex low'), ['claude|Make a menu|opus|high', 'codex|Review it||low']); assert.deepEqual(s('make a menu with opus high'), ['claude|Make a menu|opus|high']);
+  assert.deepEqual(s('with claude low poly trees'), ['claude|Low poly trees||']); assert.deepEqual(s('ask codex 6-luna at high effort to fix it'), ['codex|Fix it|gpt-6-luna|high']); assert.deepEqual(s('make it with antigravity (helium low)'), ['antigravity|Make it|gemini-helium|low']);
+  assert.deepEqual(s('use claude opus high make a menu'), ['claude|Make a menu|opus|high']); assert.deepEqual(s('with claude opus high quality trees'), ['claude|High quality trees|opus|']);
+  assert.deepEqual(s('a poem with haiku feelings'), ['claude|A poem with haiku feelings||']); assert.deepEqual(s('with codex sol, then with claude opus 5.5'), ['codex|Help with this request|gpt-6.2-sol|', 'claude|Help with this request|opus|']); assert.equal(S.split('use claude opus high to x', 'claude')[0].model, undefined);
+  assert.match(S.choose({ model: 'haiku', effort: 'high' }, null, c.claude).problem, /no high effort/); assert.deepEqual(S.choose({}, { model: 'gone', effort: 'low' }, c.claude), { model: null, effort: 'low' }); assert.deepEqual(S.choose({}, { model: 'haiku', effort: 'low' }, c.claude), { model: 'haiku', effort: null });
+});
+test('the chosen model reaches each AI, and stays for follow-ups', async () => {
+  const p = project(), T = new Threads({ dir: path.join(root, 's' + ++n), bin: () => fake, models: cats }), picks = { codex: { model: 'gpt-6-luna', effort: 'low' }, antigravity: { model: 'gemini-helium', effort: 'high' } }, go = (text, o) => T.create({ text, lead: 'claude', turbo: true, project: p, picks, ...o });
+  const seen = t => logs(t.id.slice(0, 8)).map(x => [x.who, x.model || null, x.effort || null].join()), t = await go('with claude opus high [sleep 1] and with codex [sleep 1] and with antigravity [sleep 1]'); await settled(t); assert.deepEqual(seen(t).sort(), ['agy,gemini-helium,high', 'claude,opus,high', 'codex,gpt-6-luna,low']);
+  await T.message(t.id, t.steps[0].id, 'more'); await settled(t); assert.equal(seen(t).at(-1), 'claude,opus,high'); await T.message(t.id, t.steps[0].id, 'ask codex sol to go on'); await settled(t); assert.equal(seen(t).at(-1), 'codex,gpt-6.2-sol,low'); assert.equal(logs(t.id.slice(0, 8)).at(-1).prompt, 'Go on'); assert.ok(t.steps[1].log.some(e => e.k === 'you' && e.t === 'ask codex sol to go on'));
+  T.pick(t.id, t.steps[0].id, { model: 'haiku' }); await T.message(t.id, t.steps[0].id, 'again'); await settled(t); assert.equal(seen(t).at(-1), 'claude,haiku,'); await assert.rejects(go('with claude haiku high'), /no high effort/);
+  const u = await go('[passcodex Check it]'); await until(() => u.steps[0].log.some(e => e.k === 'back')); await settled(u); assert.deepEqual(seen(u), ['claude,,', 'codex,gpt-6-luna,low', 'claude,,']); T.close();
+});

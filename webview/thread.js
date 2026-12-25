@@ -48,12 +48,12 @@ function column(s) {
   if (!c) {
     const root = el('section', 'col'), head = el('div', 'line cardHead'), main = button('', 'main line', () => { if (S.side) return; opened.set(s.id, !isOpen(s)); draw(true); }), task = el('span', 'taskName', s.task), time = el('span', 'time'), state = el('span', 'state'), arrow = el('span', 'arrow'), stop = button('', 'plain', () => post('stop', { step: s.id })), short = el('div', 'short'), log = el('div', 'log'), foot = el('div', 'foot');
     root.setAttribute('aria-label', AI[s.agent][1]); stop.append(icon('stop')); stop.title = 'Stop'; stop.setAttribute('aria-label', `Stop ${AI[s.agent][1]}`); arrow.append(icon('down')); main.title = s.task;
-    c = { lead: el('span', 'tag', 'lead') };
-    main.append(badge(s.agent), el('strong', '', AI[s.agent][1]), c.lead, task, time, state, arrow); head.append(main, stop); root.append(head, short, log, foot);
+    c = { lead: el('span', 'tag', 'lead'), model: el('span', 'time') };
+    main.append(badge(s.agent), el('strong', '', AI[s.agent][1]), c.lead, task, c.model, time, state, arrow); head.append(main, stop); root.append(head, short, log, foot);
     cols.set(s.id, c = { ...c, root, main, state, time, stop, short, log, foot, turns: [], key: '' });
   }
   const open = isOpen(s), end = c.log.scrollHeight - c.log.scrollTop - c.log.clientHeight < 40, turns = turnsOf(s);
-  c.lead.hidden = !T.steps.some(x => x.boss === s.id); c.root.classList.toggle('isOpen', open); c.main.setAttribute('aria-expanded', String(open)); c.main.disabled = !!S.side;
+  c.model.textContent = splitter.title(s.used, S.models[s.agent]); c.lead.hidden = !T.steps.some(x => x.boss === s.id); c.root.classList.toggle('isOpen', open); c.main.setAttribute('aria-expanded', String(open)); c.main.disabled = !!S.side;
   c.state.className = 'state ' + (s.state === 'ready' ? 'ask' : s.state); c.state.textContent = WORD[s.state]; c.stop.hidden = !busy(s); clock(s, c);
   c.log.hidden = !open || !turns.length; c.short.hidden = open || !turns.length;
   if (open) {
@@ -109,9 +109,32 @@ function draw(clicked) {
   const gone = agents.filter(a => !a.found).map(a => a.name); if (!T && gone.length) $('note').textContent += `. Not found: ${gone.join(', ')}`;
   $('live').textContent = T ? T.steps.map(s => `${AI[s.agent][1]}: ${WORD[s.state]}`).join('. ') : ''; plan();
 }
+const catalog = () => Object.fromEntries(S.agents.filter(a => S.models[a.id]).map(a => [a.id, S.models[a.id]]));
+/** The model and effort menus for one AI. `step` is set when the AI already works in this thread. */
+function menus(agent, step) {
+  const r = el('span', 'menus'), has = S.models[agent], now = splitter.choose({}, step || S.picks[agent], has); if (!has) return r;
+  const menu = (what, value, opts) => {
+    const m = el('select'), all = step && value ? opts : [['', `Default ${what}`], ...opts];
+    m.append(...all.map(([v, t]) => { const o = el('option', '', t); o.value = v; return o; })); m.value = value || ''; m.setAttribute('aria-label', `${AI[agent][1]} ${what}`); m.dataset.agent = agent; m.dataset.what = what;
+    m.onchange = () => { const c = splitter.choose({}, { ...now, [what]: m.value || null }, has); post('pick', { agent, step: step?.id, model: c.model, effort: c.effort }); }; r.append(m);
+  };
+  const can = now.model ? has.models.find(m => m.id === now.model)?.efforts || [] : has.efforts;
+  menu('model', now.model, has.models.map(m => [m.id, m.name])); if (can.length) menu('effort', now.effort, can.map(e => [e, splitter.label(e)]));
+  return r;
+}
+let planKey = '';
 function plan() {
-  const text = $('text').value, parts = S && text.trim() && (!T || /\b(claude|codex|antigravity|agy)\b/i.test(text)) ? splitTask(text, T ? T.steps.find(s => s.id === $('to').value)?.agent || T.lead : $('to').value || 'claude') : [];
-  $('plan').replaceChildren(...parts.map(p => { const l = el('div', 'line'); l.append(badge(p.agent), el('span', 'grow', p.task), el('span', 'dim', p.after.length ? 'after the earlier parts' : T ? 'next' : 'right away')); return l; }));
+  if (!S) return;
+  const text = $('text').value, cat = catalog(), to = T?.steps.find(s => s.id === $('to').value), lead = T ? to?.agent || T.lead : $('to').value || 'claude', parts = text.trim() && (!T || splitter.named(text, cat)) ? splitter.split(text, lead, cat) : [];
+  // Redrawn only when something changed, so an open menu stays open.
+  const key = JSON.stringify([parts, lead, to?.id, to?.model, to?.effort, T?.id, T?.steps.map(s => [s.agent, s.model, s.effort, ['next', 'ready', 'skipped'].includes(s.state)]), S.picks, S.models]); if (key === planKey) return; planKey = key;
+  const at = document.activeElement?.dataset, back = at?.what && [at.agent, at.what];
+  $('plan').replaceChildren(...parts.map(p => {
+    const l = el('div', 'line'), had = T && parts.length === 1 ? T.steps.findLast(s => s.agent === p.agent && !['next', 'ready', 'skipped'].includes(s.state)) : null, c = splitter.choose(p, had || S.picks[p.agent], cat[p.agent]);
+    l.append(badge(p.agent), el('span', 'grow', p.task), c.problem ? el('span', 'problem', c.problem) : p.model || p.effort ? el('span', 'dim typed', splitter.title(c, cat[p.agent])) : menus(p.agent, had), el('span', 'dim', p.after.length ? 'after the earlier parts' : T ? 'next' : 'right away')); return l;
+  }));
+  $('pick').replaceChildren(...parts.length ? [] : [menus(lead, to)]);
+  if (back) document.querySelector(`select[data-agent="${back[0]}"][data-what="${back[1]}"]`)?.focus();
 }
 function send() { const text = $('text').value.trim(); if (!text) { $('error').textContent = 'Type a task first.'; $('text').focus(); return; } if ($('send').disabled) return; $('send').disabled = true; setTimeout(() => { $('send').disabled = false; }, 1500); T ? post('message', { step: $('to').value, text }) : post('create', { lead: $('to').value, text }); }
 $('text').oninput = () => { $('error').textContent = ''; plan(); };

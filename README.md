@@ -9,6 +9,7 @@ This is an early version, tested on macOS only.
 ## Features
 
 - **One message, several AIs:** name an AI for each part of the job. Parts can run together or wait for each other.
+- **Your choice of model:** pick a model and effort level for each AI, from a menu or by typing it.
 - **Handoffs:** the next AI gets the finished files and a report from the one before.
 - **A lead AI:** it can ask another AI for help, check the result, and give you the final answer.
 - **Safe copies:** in a Git project, the AIs work on copies. Your files change only when you press **Add to project**.
@@ -40,7 +41,7 @@ git clone https://github.com/S3nc0/ai-threads.git
 cd ai-threads
 npm ci
 npm run package
-code --install-extension ai-threads-0.1.0.vsix
+code --install-extension ai-threads-0.2.0.vsix
 ```
 
 If the `code` command is missing, open the Extensions view in VS Code, choose **Install from VSIX...** from its `...` menu, and pick the file.
@@ -53,7 +54,7 @@ If the `code` command is missing, open the Extensions view in VS Code, choose **
 4. Press Enter to send. Use Shift+Enter for a new line.
 5. Check the result, then press **Add to project** or **Discard**. Nothing is committed for you.
 
-![The message box, showing which AI gets each part and when it starts](docs/new.png)
+![The message box, showing which AI gets each part, with its model and effort, and when it starts](docs/new.png)
 
 ### Say who does what
 
@@ -71,6 +72,21 @@ Click a card for its steps and full answer, or press **Side by side** to compare
 ![The same three answers in columns](docs/side.png)
 
 If two AIs change the same lines, AI Threads shows you the files and offers to have the lead AI combine them.
+
+### Choose the model and effort
+
+Each part of the plan has a menu for the model and one for the effort. AI Threads remembers your last choice for each AI. **Default** means the model set in that AI's own app, and your choices here never change that.
+
+You can also type them after the AI's name. What you type counts for that job only:
+
+| You write | What runs |
+|---|---|
+| `make a menu with Claude Opus high` | Claude Opus, high effort |
+| `make a menu with Opus high` | The same |
+| `review it in Codex low` | Codex with the model from its menu, low effort |
+| `check it in Antigravity Helium` | Gemini Helium, with the effort from its menu |
+
+The plan shows what it understood before you send. In a follow-up, you can switch an AI to another model and it keeps the conversation. The lists come from the AIs' own tools, so they match your plan and version. Higher effort is usually slower and uses more of your plan.
 
 ### Let the lead ask for help
 

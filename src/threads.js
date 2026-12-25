@@ -1,13 +1,13 @@
 // Keeps every thread, decides which AI works next, and passes work between them.
 const { EventEmitter } = require('events'), fs = require('fs'), path = require('path'), crypto = require('crypto');
-const agents = require('./agents'), copies = require('./copies'), rules = require('./rules'), notes = require('./notes'), { split } = require('./split');
+const agents = require('./agents'), copies = require('./copies'), rules = require('./rules'), notes = require('./notes'), { split, named, choose } = require('./split');
 const ACTIVE = ['work', 'ask'], SETTLED = ['done', 'failed', 'stopped', 'skipped'], MAX_STEPS = 8;
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const name = a => agents.INFO[a].name;
 
 class Threads extends EventEmitter {
-  constructor({ dir, bin, runTurn = agents.runTurn }) {
-    super(); this.dir = dir; this.bin = bin; this.runTurn = runTurn; this.all = new Map(); this.live = new Map(); this.timers = new Map();
+  constructor({ dir, bin, runTurn = agents.runTurn, models = async () => ({}) }) {
+    super(); this.models = models; this.dir = dir; this.bin = bin; this.runTurn = runTurn; this.all = new Map(); this.live = new Map(); this.timers = new Map();
     fs.mkdirSync(path.join(dir, 'threads'), { recursive: true }); this.load();
   }
   file(id) { return path.join(this.dir, 'threads', id + '.json'); }
@@ -36,17 +36,21 @@ class Threads extends EventEmitter {
   *running() { for (const t of this.all.values()) if (t.owner === process.pid) for (const s of t.steps) if (ACTIVE.includes(s.state)) yield [t, s]; }
   log(t, s, k, text) { const last = s.log[s.log.length - 1]; if (last && last.k === k && last.t === text) return; s.log.push({ k, t: String(text).slice(0, 6000) }); if (s.log.length > 300) s.log.splice(0, s.log.length - 300); this.touch(t); }
 
-  async create({ text, lead, turbo, project, attach = [] }) {
-    const parts = split(text, lead); if (!parts.length) throw new Error('Type a task first.');
+  async create({ text, lead, turbo, project, attach = [], picks = {} }) {
+    const cat = await this.models(), parts = this.chosen(split(text, lead, cat), picks, cat); if (!parts.length) throw new Error('Type a task first.');
     if (parts.length > MAX_STEPS) throw new Error(`A thread can have up to ${MAX_STEPS} parts.`);
     for (const a of new Set(parts.map(p => p.agent))) if (!this.bin(a)) throw new Error(`${name(a)} was not found on this computer. Install its command-line tool, or set its path in Settings.`);
-    const t = { id: crypto.randomUUID(), owner: process.pid, title: parts[0].task.slice(0, 80), text, lead, turbo: !!turbo, project, clips: attach.map(n => n.name), created: Date.now(), updated: Date.now(), repo: null, branch: '', result: null, steps: [] };
+    const t = { id: crypto.randomUUID(), owner: process.pid, title: parts[0].task.slice(0, 80), text, lead, turbo: !!turbo, picks, project, clips: attach.map(n => n.name), created: Date.now(), updated: Date.now(), repo: null, branch: '', result: null, steps: [] };
     const repo = await copies.repo(project);
     if (repo) { t.repo = { ...repo, base: await copies.snapshot(repo.top) }; t.repo.applied = t.repo.base; t.branch = await copies.branch(project); }
-    parts.forEach((p, i) => t.steps.push(this.step(p.agent, p.task, p.after.length ? p.after.map(n => t.steps[n].id) : !repo && i ? [t.steps[i - 1].id] : [], attach)));
+    parts.forEach((p, i) => t.steps.push(this.step(p.agent, p.task, p.after.length ? p.after.map(n => t.steps[n].id) : !repo && i ? [t.steps[i - 1].id] : [], attach, p)));
     this.all.set(t.id, t); this.touch(t); this.next(t); return t;
   }
-  step(agent, task, after, attach = []) { return { id: crypto.randomUUID().slice(0, 8), agent, task, after, state: 'next', log: [], session: null, sessions: [], ask: null, files: [], queue: [], attach, dir: null, base: null, commit: null }; }
+  // Adds the model and effort of each part: what was typed, else what is set in the menus.
+  chosen(parts, picks, cat, own) { return parts.map(p => { const c = choose(p, own || picks?.[p.agent], cat[p.agent]); if (c.problem) throw new Error(c.problem); return { ...p, model: c.model, effort: c.effort }; }); }
+  /** Sets the model and effort for an AI's next message in a thread. */
+  pick(id, step, { model, effort }) { const t = this.get(id), s = this.part(t, step); this.own(t); s.model = model || null; s.effort = effort || null; this.touch(t); }
+  step(agent, task, after, attach = [], c = {}) { return { id: crypto.randomUUID().slice(0, 8), agent, task, model: c.model || null, effort: c.effort || null, after, state: 'next', log: [], session: null, sessions: [], ask: null, files: [], queue: [], attach, dir: null, base: null, commit: null }; }
 
   next(t) {
     for (const s of t.steps) {
@@ -88,9 +92,9 @@ class Threads extends EventEmitter {
     if (s.state !== 'work') return;
     const cwd = this.cwd(t, s), bin = this.bin(s.agent); if (!bin) throw new Error(`${name(s.agent)} was not found on this computer.`);
     fs.mkdirSync(cwd, { recursive: true });
-    const asks = [];
+    const asks = []; s.used = { model: s.model, effort: s.effort };
     const showAsk = () => { const a = asks[0]; s.ask = a ? { id: a.id, title: a.title, detail: a.detail } : null; s.state = a ? 'ask' : 'work'; this.touch(t); };
-    const run = this.runTurn({ agent: s.agent, bin, cwd, session: s.session, turbo: t.turbo, prompt, images: notes.pictures(attach) }, {
+    const run = this.runTurn({ agent: s.agent, bin, cwd, session: s.session, turbo: t.turbo, model: s.model, effort: s.effort, prompt, images: notes.pictures(attach) }, {
       session: id => { s.session = id; if (!s.sessions.includes(id)) s.sessions.push(id); this.touch(t); },
       text: (x, end, live) => {
         const words = x.replace(/^\s*HANDOFF\b.*$/gim, '').trim() || (live ? '' : 'Passing work on.'), last = s.log[s.log.length - 1];
@@ -107,7 +111,7 @@ class Threads extends EventEmitter {
     this.live.set(s.id, { run, answer: (id, ok) => { const i = asks.findIndex(a => a.id === id); if (i < 0) return; const [a] = asks.splice(i, 1); this.log(t, s, 'note', `${ok ? 'Allowed' : 'Declined'}: ${a.title}`); a.answer(ok); showAsk(); } });
   }
   async ended(t, s, r) {
-    if (this.closed || !this.all.has(t.id)) return;
+    if (this.closed || !this.all.has(t.id)) return; const cat = await this.models();
     s.took = Date.now() - s.began;
     if (t.repo && fs.existsSync(s.dir)) { s.commit = await copies.save(s.dir, `${name(s.agent)}: ${s.task.slice(0, 60)}`); const now = (await copies.files(t.repo.top, s.base, s.commit)).map(f => ({ ...f, from: s.base, to: s.commit }));
       // Files from earlier turns stay listed.
@@ -119,14 +123,14 @@ class Threads extends EventEmitter {
       const m = r.reply.match(/^\s*HANDOFF\s+(claude|codex|antigravity)\s*:\s*(.+?)\s*$/im);
       if (m && m[1].toLowerCase() !== s.agent && this.bin(m[1].toLowerCase())) {
         // Only the AI that has the whole job may ask for help, and only twice. Otherwise AIs keep passing work around.
-        if (!s.from && t.steps.every(x => x === s || x.from) && t.steps.length < 3) { const n = this.step(m[1].toLowerCase(), m[2].slice(0, 2000), [s.id], s.attach); n.from = s.agent; n.boss = s.id; t.steps.push(n); this.log(t, s, 'note', `Asked ${name(n.agent)}: ${n.task}`); }
+        if (!s.from && t.steps.every(x => x === s || x.from) && t.steps.length < 3) { const n = this.step(m[1].toLowerCase(), m[2].slice(0, 2000), [s.id], s.attach, choose({}, t.picks?.[m[1].toLowerCase()], cat[m[1].toLowerCase()])); n.from = s.agent; n.boss = s.id; t.steps.push(n); this.log(t, s, 'note', `Asked ${name(n.agent)}: ${n.task}`); }
         else this.log(t, s, 'note', `Wanted to ask ${name(m[1].toLowerCase())}: ${m[2].slice(0, 300)}. Not passed on. Send it yourself if you want it done.`);
       }
     }
     // An AI that was asked for help reports back once. The one that asked checks the work and gives the final answer.
     const boss = s.boss && !s.reported && ['done', 'failed'].includes(r.status) && t.steps.find(x => x.id === s.boss);
     if (boss) { s.reported = true; if (ACTIVE.includes(boss.state)) boss.queue.push({ helper: s.id }); else if (boss.state === 'done') this.report(t, boss, s); }
-    const q = r.status === 'done' && s.queue.shift(); if (q) { this.touch(t); return q.helper ? this.report(t, s, this.part(t, q.helper)) : this.again(t, s, q.text, q.attach); }
+    const q = r.status === 'done' && s.queue.shift(); if (q) { this.touch(t); return q.helper ? this.report(t, s, this.part(t, q.helper)) : this.again(t, s, q.text, q.attach, q.task); }
     this.touch(t); this.next(t);
   }
   async collect(t) {
@@ -147,25 +151,28 @@ class Threads extends EventEmitter {
   setTurbo(id, on) { const t = this.get(id); this.own(t); t.turbo = !!on; this.touch(t); }
 
   /** Sends a follow-up. Text that names an AI goes to that AI; otherwise it goes to `step`. */
-  async message(id, step, text, attach = []) {
-    const t = this.get(id); this.own(t); text = String(text).trim(); if (!text) throw new Error('Type a message first.');
-    const named = /(^|[^\w./\\-])@?(claude|codex|antigravity|agy)\b(?![/\\-]|\.\w)/i.test(text), parts = named ? split(text, this.part(t, step).agent) : null;
+  async message(id, step, text, attach = [], picks) {
+    const cat = await this.models(), t = this.get(id); this.own(t); text = String(text).trim(); if (!text) throw new Error('Type a message first.'); if (picks) t.picks = picks;
+    let parts = named(text, cat) ? split(text, this.part(t, step).agent, cat) : null;
     if (!parts) return this.again(t, this.part(t, step), text, attach);
     for (const a of new Set(parts.map(p => p.agent))) if (!this.bin(a)) throw new Error(`${name(a)} was not found on this computer.`);
-    if (parts.length === 1) { const s = [...t.steps].reverse().find(x => x.agent === parts[0].agent && !['next', 'ready', 'skipped'].includes(x.state)); if (s) return this.again(t, s, text, attach); }
+    if (parts.length === 1) { const s = [...t.steps].reverse().find(x => x.agent === parts[0].agent && !['next', 'ready', 'skipped'].includes(x.state)); if (s) { const [c] = this.chosen(parts, null, cat, s); s.model = c.model; s.effort = c.effort;
+      // A typed model is a setting, not part of the task. Left in, Claude would try to start a helper with that model.
+      return this.again(t, s, text, attach, parts[0].model || parts[0].effort ? parts[0].task : text); } }
+    parts = this.chosen(parts, t.picks, cat);
     if (t.steps.length + parts.length > MAX_STEPS) throw new Error(`A thread can have up to ${MAX_STEPS} parts. Start a new thread.`);
     const before = t.steps.filter(s => s.state !== 'skipped').map(s => s.id), added = [];
-    for (const p of parts) { const s = this.step(p.agent, p.task, [...before, ...p.after.map(n => added[n].id)], attach); s.asked = true; added.push(s); t.steps.push(s); }
+    for (const p of parts) { const s = this.step(p.agent, p.task, [...before, ...p.after.map(n => added[n].id)], attach, p); s.asked = true; added.push(s); t.steps.push(s); }
     t.text += '\n\nLater the user added: ' + text;
     // The user asked for these directly, so the first ones need no second OK.
     for (const s of added) if (s.after.length === before.length && t.steps.filter(d => before.includes(d.id)).every(d => SETTLED.includes(d.state)) && (t.repo || s === added[0])) this.begin(t, s);
     this.touch(t); this.next(t);
   }
-  async again(t, s, text, attach = []) {
+  async again(t, s, text, attach = [], task = text) {
     if (['next', 'ready', 'skipped'].includes(s.state)) throw new Error(`${name(s.agent)} has not started yet.`);
-    if (ACTIVE.includes(s.state)) { s.queue.push({ text, attach }); this.log(t, s, 'note', `Will be sent when the current work is done: ${text}`); return; }
+    if (ACTIVE.includes(s.state)) { s.queue.push({ text, attach, task }); this.log(t, s, 'note', `Will be sent when the current work is done: ${text}`); return; }
     s.log.push({ k: 'you', t: text.slice(0, 6000), took: s.took, clips: attach.map(n => n.name) });
-    const idle = ![...t.steps].some(x => ACTIVE.includes(x.state)), said = [text, notes.describe(attach, t.project)].filter(Boolean).join('\n\n');
+    const idle = ![...t.steps].some(x => ACTIVE.includes(x.state)), said = [task, notes.describe(attach, t.project)].filter(Boolean).join('\n\n');
     s.state = 'work'; s.began = Date.now(); s.took = null; this.touch(t);
     try {
       if (t.repo) {
@@ -198,7 +205,7 @@ class Threads extends EventEmitter {
   /** Has the lead AI sort out lines that two AIs changed. */
   resolve(id) {
     const t = this.get(id); this.own(t); this.idle(t); const c = t.result?.conflicts; if (!c) return; if (t.steps.length >= MAX_STEPS) throw new Error(`A thread can have up to ${MAX_STEPS} parts.`);
-    const s = this.step(t.lead, `Combine the changes in ${c.join(', ')}`, t.steps.filter(x => x.commit).map(x => x.id)); s.asked = true; t.steps.push(s); this.begin(t, s);
+    const s = this.step(t.lead, `Combine the changes in ${c.join(', ')}`, t.steps.filter(x => x.commit).map(x => x.id), [], t.steps.find(x => x.agent === t.lead) || t.picks?.[t.lead]); s.asked = true; t.steps.push(s); this.begin(t, s);
   }
 
   idle(t) { if (t.steps.some(s => ACTIVE.includes(s.state))) throw new Error('Wait for the AIs to finish, or stop them first.'); }

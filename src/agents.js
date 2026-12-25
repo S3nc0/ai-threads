@@ -15,12 +15,12 @@ function find(agent, custom) {
 const running = new Set();
 function killAll() { for (const t of running) t.kill(); }
 
-/** opts: {agent, bin, cwd, session, turbo, prompt, images: [paths of PNG files]}; on: {session, text, tool, ask, end}. on.ask gets (ask, answer). */
+/** opts: {agent, bin, cwd, session, turbo, model, effort, prompt, images: [paths of PNG files]}; on: {session, text, tool, ask, end}. on.ask gets (ask, answer). */
 function runTurn(opts, on) {
   const { agent, cwd, turbo } = opts, me = INFO[agent];
   const args = {
     claude: ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--permission-prompt-tool', 'stdio', '--permission-mode', 'manual', '--disallowedTools', 'AskUserQuestion',
-      ...(opts.session ? ['--resume', opts.session] : []),
+      ...(opts.session ? ['--resume', opts.session] : []), ...(opts.model ? ['--model', opts.model] : []), ...(opts.effort ? ['--effort', opts.effort] : []),
       ...(turbo ? ['--settings', JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false } })] : [])],
     codex: ['app-server'],
     antigravity: ['acp', '--add-dir', cwd, ...(turbo ? ['--sandbox'] : [])],
@@ -118,17 +118,21 @@ function runTurn(opts, on) {
   async function start() {
     const pics = opts.images || [], data = f => fs.readFileSync(f).toString('base64');
     if (agent === 'claude') return write({ type: 'user', message: { role: 'user', content: pics.length ? [{ type: 'text', text: opts.prompt }, ...pics.map(f => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: data(f) } }))] : opts.prompt } });
-    const clientInfo = { name: 'ai-threads', title: 'AI Threads', version: '0.1.0' };
+    const clientInfo = { name: 'ai-threads', title: 'AI Threads', version: '0.2.0' };
     if (agent === 'codex') {
       await rpc('initialize', { clientInfo }); write({ jsonrpc: '2.0', method: 'initialized' });
       const base = { cwd, approvalPolicy: 'untrusted', sandbox: 'workspace-write' };
       const r = opts.session ? await rpc('thread/resume', { threadId: opts.session, excludeTurns: true, ...base }) : await rpc('thread/start', base);
       session(r.thread.id);
-      const t = await rpc('turn/start', { threadId: sid, input: [{ type: 'text', text: opts.prompt }, ...pics.map(f => ({ type: 'localImage', path: f }))] }); turn = t.turn?.id || turn;
+      const t = await rpc('turn/start', { threadId: sid, ...(opts.model && { model: opts.model }), ...(opts.effort && { effort: opts.effort }), input: [{ type: 'text', text: opts.prompt }, ...pics.map(f => ({ type: 'localImage', path: f }))] }); turn = t.turn?.id || turn;
     } else {
       await rpc('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo });
       const r = opts.session ? await rpc('session/resume', { sessionId: opts.session, cwd, mcpServers: [] }) : await rpc('session/new', { cwd, mcpServers: [] });
-      session(r.sessionId || opts.session); turn = 'on';
+      session(r.sessionId || opts.session);
+      // These count for this chat only.
+      if (opts.model) await rpc('session/set_config_option', { sessionId: sid, configId: 'model', value: opts.model });
+      if (opts.effort) await rpc('session/set_config_option', { sessionId: sid, configId: 'thought_level', value: opts.effort });
+      turn = 'on';
       const e = await rpc('session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: opts.prompt }, ...pics.map(f => ({ type: 'image', mimeType: 'image/png', data: data(f) }))] });
       // The last piece of the reply can arrive just after the turn ends.
       await new Promise(r => setTimeout(r, 150));
@@ -145,4 +149,4 @@ function claudeTitle(name, i) {
   if (f) return `${{ Write: 'Write', Read: 'Read' }[name] || 'Edit'} ${path.basename(f)}`;
   return name.replace(/^mcp__(.+?)__/, '$1: ') + (i.pattern ? ' ' + i.pattern : '');
 }
-module.exports = { INFO, find, runTurn, killAll };
+module.exports = { INFO, find, runTurn, killAll, searchPath };

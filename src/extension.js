@@ -1,5 +1,5 @@
 const vscode = require('vscode'), path = require('path'), fs = require('fs'), crypto = require('crypto');
-const { Threads, ACTIVE } = require('./threads'), agents = require('./agents'), history = require('./history'), copies = require('./copies'), notes = require('./notes');
+const { Threads, ACTIVE } = require('./threads'), agents = require('./agents'), history = require('./history'), copies = require('./copies'), notes = require('./notes'), models = require('./models');
 let threads;
 
 const status = t => t.steps.some(s => s.state === 'ask' || s.state === 'ready') ? 'ask' : t.steps.some(s => s.state === 'work') ? 'work' : t.steps.some(s => s.state === 'failed') ? 'failed' : 'done';
@@ -9,7 +9,13 @@ function activate(context) {
   const store = context.globalStorageUri.fsPath, web = vscode.Uri.joinPath(context.extensionUri, 'webview');
   fs.mkdirSync(store, { recursive: true });
   const bin = a => agents.find(a, vscode.workspace.getConfiguration('aiThreads').get(a + 'Path'));
-  threads = new Threads({ dir: fs.realpathSync(store), bin });
+  // The models each AI offers. The last known list is used until the new one is in.
+  let catalog = context.globalState.get('models') || {}, loading; const picks = () => context.globalState.get('picks') || {};
+  function loadModels() {
+    return loading ||= Promise.all(Object.keys(agents.INFO).map(async a => { const b = bin(a), r = b && await models.list(a, b).catch(() => null); if (r) { catalog = { ...catalog, [a]: r }; sendThread(); } })).then(() => context.globalState.update('models', catalog));
+  }
+  const known = async () => { if (Object.keys(agents.INFO).some(a => bin(a) && !catalog[a])) await loadModels(); return catalog; };
+  threads = new Threads({ dir: fs.realpathSync(store), bin, models: known });
   let view, panel, shown = null, chats = [], problems = [], turbo = false, busy, draft = 0, attach = [], fill = null;
   const folders = () => (vscode.workspace.workspaceFolders || []).filter(f => f.uri.scheme === 'file').map(f => f.uri.fsPath);
   const fail = e => { vscode.window.showErrorMessage(`AI Threads: ${e.message}`); };
@@ -76,19 +82,19 @@ function activate(context) {
 
   // The thread screen
   function show(id, beside) {
-    shown = id; const t = id && threads.get(id); if (t?.unseen) { t.unseen = false; threads.touch(t); }
+    loadModels(); shown = id; const t = id && threads.get(id); if (t?.unseen) { t.unseen = false; threads.touch(t); }
     if (!panel) {
       panel = vscode.window.createWebviewPanel('aiThreads.thread', 'AI Threads', beside ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active, { ...options, retainContextWhenHidden: true });
       panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'icon.png');
       panel.webview.onDidReceiveMessage(m => act(m).catch(e => panel?.webview.postMessage({ type: 'error', message: e.message })));
       panel.onDidDispose(() => { panel = undefined; shown = null; attach = []; fill = null; sendList(); });
-      panel.webview.html = html(panel.webview, 'thread.js', '<div id="head"></div><div id="feed"><div id="said"></div><div id="columns"></div></div><div id="result"></div><div id="box"><div id="clips"></div><textarea id="text" rows="1" aria-label="Task" aria-describedby="error"></textarea><div id="plan"></div><div id="error" role="alert"></div><div id="bar"><label id="toLabel" for="to">Lead</label><select id="to"></select><button id="turbo" aria-pressed="false"></button><span id="note"></span><button id="stop" hidden>Stop all</button><button id="send" aria-label="Send"></button></div></div><div id="live" class="sr" aria-live="polite"></div>');
+      panel.webview.html = html(panel.webview, 'thread.js', '<div id="head"></div><div id="feed"><div id="said"></div><div id="columns"></div></div><div id="result"></div><div id="box"><div id="clips"></div><textarea id="text" rows="1" aria-label="Task" aria-describedby="error"></textarea><div id="plan"></div><div id="error" role="alert"></div><div id="bar"><label id="toLabel" for="to">Lead</label><select id="to"></select><span id="pick"></span><button id="turbo" aria-pressed="false"></button><span id="note"></span><button id="stop" hidden>Stop all</button><button id="send" aria-label="Send"></button></div></div><div id="live" class="sr" aria-live="polite"></div>');
     } else { panel.reveal(undefined, false); sendThread(); }
     panel.title = t ? t.title : 'New thread'; sendList();
   }
   function sendThread() {
     if (!panel) return; const t = shown && threads.all.get(shown), f = folders();
-    panel.webview.postMessage({ type: 'state', draft, fill, clips: attach.map(n => ({ id: n.note, name: n.name, big: !!n.image && !notes.pictures([n]).length })), side: !!context.globalState.get('side'), thread: t ? { ...t, project: path.basename(t.project), repo: !!t.repo, steps: t.steps.map(({ dir, sessions, ...s }) => s) } : null, project: f[0] ? path.basename(f[0]) : '', turbo, mac: process.platform === 'darwin', agents: Object.keys(agents.INFO).map(a => ({ id: a, name: agents.INFO[a].name, found: !!bin(a) })) });
+    panel.webview.postMessage({ type: 'state', draft, fill, clips: attach.map(n => ({ id: n.note, name: n.name, big: !!n.image && !notes.pictures([n]).length })), side: !!context.globalState.get('side'), thread: t ? { ...t, project: path.basename(t.project), repo: !!t.repo, steps: t.steps.map(({ dir, sessions, ...s }) => s) } : null, project: f[0] ? path.basename(f[0]) : '', turbo, mac: process.platform === 'darwin', agents: Object.keys(agents.INFO).map(a => ({ id: a, name: agents.INFO[a].name, found: !!bin(a) })), models: catalog, picks: picks() });
   }
   let queued; const told = new Set();
   threads.on('change', t => {
@@ -122,14 +128,15 @@ function activate(context) {
     switch (m.type) {
       case 'ready': return sendThread();
       case 'turbo': if (m.on && !await turboOk()) return sendThread(); if (t) threads.setTurbo(t.id, m.on); else turbo = m.on; return sendThread();
+      case 'pick': await context.globalState.update('picks', { ...picks(), [m.agent]: { model: m.model || null, effort: m.effort || null } }); if (t && m.step) threads.pick(t.id, m.step, m); return sendThread();
       case 'unclip': attach = attach.filter(n => n.note !== m.id); return sendThread();
       case 'side': await context.globalState.update('side', !!m.on); return sendThread();
       case 'create': {
         if (!folders().length) throw new Error('Open a folder first, so the AIs have a place to work.');
         const project = folders().length > 1 ? (await vscode.window.showWorkspaceFolderPick())?.uri.fsPath : folders()[0]; if (!project) return;
-        const n = await threads.create({ text: m.text, lead: m.lead, turbo, project, attach }); sent(); turbo = false; return show(n.id);
+        const n = await threads.create({ text: m.text, lead: m.lead, turbo, project, attach, picks: picks() }); sent(); turbo = false; return show(n.id);
       }
-      case 'message': await threads.message(t.id, m.step, m.text, attach); sent(); return sendThread();
+      case 'message': await threads.message(t.id, m.step, m.text, attach, picks()); sent(); return sendThread();
       case 'answer': return threads.answer(t.id, m.step, m.ask, m.ok);
       case 'handoff': return threads.handoff(t.id, m.step, m.ok);
       case 'stop': return threads.stop(t.id, m.step);

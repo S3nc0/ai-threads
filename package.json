@@ -2,7 +2,7 @@
   "name": "ai-threads",
   "displayName": "AI Threads",
   "description": "All your Claude Code, Codex and Antigravity chats in one list, and one message box that puts them to work side by side.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "s3nc0",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/S3nc0/ai-threads.git" },
