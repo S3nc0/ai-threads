@@ -100,7 +100,7 @@ Draw a box, write a comment and choose **AI Threads**. The comment and a picture
 
 ![A donut model in Blend Viewer with green icing, next to the thread where Claude added it and Codex checked it](docs/comment.png)
 
-This needs [Blend Viewer](https://github.com/S3nc0/blend-viewer) 0.1.2 for `.blend` files, or Image Comment 0.1.1 for images. Neither of these versions has been released yet.
+For `.blend` files, this needs [Blend Viewer](https://github.com/S3nc0/blend-viewer) 0.1.2 or newer. For images, it needs Image Comment 0.1.1, which has not been released yet.
 
 ## Settings and commands
 
