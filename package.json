@@ -1,0 +1,30 @@
+{
+  "name": "ai-threads",
+  "displayName": "AI Threads",
+  "description": "All your Claude Code, Codex and Antigravity chats in one list, and one message box that puts them to work side by side.",
+  "version": "0.1.0",
+  "publisher": "s3nc0",
+  "license": "MIT",
+  "preview": true,
+  "icon": "icon.png",
+  "engines": { "vscode": "^1.110.0" },
+  "categories": ["AI", "Chat"],
+  "keywords": ["claude code", "codex", "antigravity", "agents", "threads"],
+  "main": "./src/extension.js",
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": { "virtualWorkspaces": false, "untrustedWorkspaces": { "supported": false, "description": "AI Threads runs AI tools that can change files, so it needs a trusted folder." } },
+  "contributes": {
+    "viewsContainers": { "activitybar": [{ "id": "aiThreads", "title": "AI Threads", "icon": "webview/threads.svg" }] },
+    "views": { "aiThreads": [{ "type": "webview", "id": "aiThreads.list", "name": "Threads", "icon": "webview/threads.svg" }] },
+    "commands": [{ "command": "aiThreads.new", "title": "New Thread", "category": "AI Threads", "icon": "$(edit)" }, { "command": "aiThreads.refresh", "title": "Refresh", "category": "AI Threads", "icon": "$(refresh)" }],
+    "menus": { "view/title": [{ "command": "aiThreads.new", "when": "view == aiThreads.list", "group": "navigation@1" }, { "command": "aiThreads.refresh", "when": "view == aiThreads.list", "group": "navigation@2" }] },
+    "configuration": { "title": "AI Threads", "properties": {
+      "aiThreads.claudePath": { "type": "string", "default": "", "scope": "machine", "description": "Full path to the claude command. Leave empty to find it automatically." },
+      "aiThreads.codexPath": { "type": "string", "default": "", "scope": "machine", "description": "Full path to the codex command. Leave empty to find it automatically." },
+      "aiThreads.antigravityPath": { "type": "string", "default": "", "scope": "machine", "description": "Full path to the agy command. Leave empty to find it automatically." }
+    } }
+  },
+  "scripts": { "test": "node --test test/unit.test.mjs", "package": "vsce package --no-dependencies --allow-missing-repository" },
+  "devDependencies": { "@vscode/vsce": "^4.1.1", "playwright-core": "^1.66.1" }
+}
