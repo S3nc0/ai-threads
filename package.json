@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "publisher": "s3nc0",
   "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/S3nc0/ai-threads.git" },
   "preview": true,
   "icon": "icon.png",
   "engines": { "vscode": "^1.110.0" },
